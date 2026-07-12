@@ -2,7 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="refresh" content="3;url=/" />
+    <!--
+      Recovery redirect. This page is served (503) while the peer is up but not
+      yet rejoined to the ring. It can be rendered EITHER as a top-level document
+      (a user hitting a contract URL directly) OR inside a webapp's sandboxed
+      shell iframe (the app re-requesting its own content during the rejoin
+      window). A top-level instance should go to the dashboard at `/`; a FRAMED
+      instance must NOT — navigating an iframe to `/` yanks the running webapp to
+      the node root (which denies framing on hardened deployments -> "Refused to
+      display ... X-Frame-Options" -> broken tab). So the redirect is done in JS,
+      conditioned on whether we are the top document; a framed instance reloads
+      its OWN url in place until the peer rejoins and the app loads normally. The
+      <noscript> meta is the no-JS fallback (top-level dashboard redirect only).
+    -->
+    <noscript><meta http-equiv="refresh" content="3;url=/" /></noscript>
     <title>Connecting to Freenet</title>
     <link rel="icon" href="https://freenet.org/favicon.ico" />
     <style>
@@ -47,7 +60,25 @@
         class="logo"
       />
       <h1>Connecting to Freenet...</h1>
-      <p>Redirecting to the <a href="/">dashboard</a>...</p>
+      <p>Your peer is reconnecting. This page will refresh automatically.</p>
     </div>
+    <script>
+      // See the head comment. Redirect to the dashboard only when we are the
+      // top-level document; a framed instance (a webapp shell iframe) reloads
+      // its own URL in place so it never navigates to the node root.
+      setTimeout(function () {
+        try {
+          if (window.top === window.self) {
+            window.location.replace('/');
+          } else {
+            window.location.reload();
+          }
+        } catch (e) {
+          // Cross-origin access to window.top can throw in some embeddings;
+          // if we can't prove we're top-level, stay in place and reload.
+          window.location.reload();
+        }
+      }, 3000);
+    </script>
   </body>
 </html>

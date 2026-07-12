@@ -3279,6 +3279,32 @@ mod tests {
         );
     }
 
+    /// Pins the shell's peer-restart recovery handler. On a node restart the
+    /// shell's in-memory auth token is invalidated; the sandboxed app decodes
+    /// the resulting AUTH_TOKEN_INVALID error but cannot re-mint a token or
+    /// reload the top document itself (the iframe has no allow-top-navigation,
+    /// and re-fetching only its own content never re-mints the shell-owned
+    /// token). It asks the shell to reload via a
+    /// `{__freenet_shell__, type:'reload'}` bridge message; the shell must
+    /// re-fetch THIS shell HTML (minting a fresh token) with a cache-busting
+    /// top-level `location.replace`. Without this the app self-navigates the
+    /// iframe and breaks the tab (the River peer-restart bug).
+    #[test]
+    fn bridge_js_reloads_shell_on_reload_message() {
+        assert!(
+            SHELL_BRIDGE_JS.contains("msg.type === 'reload'"),
+            "shell bridge must handle the app's reload request"
+        );
+        assert!(
+            SHELL_BRIDGE_JS.contains("location.replace(reloadUrl.toString())"),
+            "reload must be a cache-busting top-level navigation (location.replace)"
+        );
+        assert!(
+            SHELL_BRIDGE_JS.contains("_freload"),
+            "reload must cache-bust so a stale cached shell (dead token) can't loop"
+        );
+    }
+
     /// Pins that the per-user-token machinery is wired through the bridge JS
     /// itself (not just the page wrapper): the WS-open handler must append the
     /// `userToken` query param to the real WebSocket URL when a token is set,

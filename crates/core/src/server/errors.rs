@@ -219,6 +219,41 @@ mod tests {
     }
 
     #[test]
+    fn connecting_page_redirects_to_root_only_at_top_level() {
+        // Regression (peer-restart breaks a framed webapp): the connecting page
+        // is served (503, EmptyRing/PeerNotJoined) while the peer rejoins the
+        // ring, and it can render INSIDE a webapp's sandboxed shell iframe as
+        // well as top-level. It must NOT unconditionally navigate to the node
+        // root `/`: doing so inside the iframe yanks the running webapp to a
+        // page that denies framing on hardened deployments ("Refused to
+        // display ... X-Frame-Options: deny" -> broken tab, exactly the River
+        // peer-restart symptom). The redirect to `/` must be conditioned on
+        // being the top document; a framed instance reloads its OWN url in
+        // place. See the head comment in connecting.html.
+        let page = connecting_page();
+        assert!(
+            page.contains("window.top === window.self"),
+            "connecting page must condition the /-redirect on being the top document"
+        );
+        assert!(
+            page.contains("window.location.reload()"),
+            "a framed connecting page must reload its own url instead of navigating to /"
+        );
+        // The only meta-refresh to `/` must be the <noscript> no-JS fallback,
+        // never an unconditional redirect that also fires in a sandboxed frame.
+        let noscript_fallback =
+            r#"<noscript><meta http-equiv="refresh" content="3;url=/" /></noscript>"#;
+        assert!(
+            page.contains(noscript_fallback),
+            "url=/ meta-refresh must be wrapped in <noscript> as the no-JS fallback"
+        );
+        assert!(
+            !page.replace(noscript_fallback, "").contains("url=/"),
+            "connecting page must not contain an unconditional top-level url=/ redirect"
+        );
+    }
+
+    #[test]
     fn peer_not_joined_returns_service_unavailable() {
         let err = WebSocketApiError::AxumError {
             error: ErrorKind::PeerNotJoined,

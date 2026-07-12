@@ -6,6 +6,7 @@ function freenetBridge(authToken, userToken, hostedMode) {
   var connections = new Map();
   var lastClipboard = 0;
   var lastDownload = 0;
+  var lastReload = 0;
 
   // FAIL CLOSED whenever a HOSTED browser has no usable per-user token (#4381).
   //
@@ -268,6 +269,34 @@ function freenetBridge(authToken, userToken, hostedMode) {
           try {
             navigator.clipboard.writeText(msg.text.slice(0, 2048));
           } catch (e) {}
+        }
+      } else if (msg.type === 'reload') {
+        // A node restart wipes the node's in-memory auth-token map, so the
+        // shell's token (minted when this shell HTML was served, and injected
+        // into every WS this shell opens) is now stale — the node answers the
+        // reconnecting WS with AUTH_TOKEN_INVALID and closes it. The sandboxed
+        // app decodes that error, but it CANNOT recover on its own: the iframe
+        // has no allow-top-navigation, and re-fetching only its own content
+        // never re-mints the shell-owned token. Re-fetching THIS shell HTML is
+        // the only thing that mints a fresh token, so the app asks the shell to
+        // reload. That is exactly what a manual browser refresh does today (the
+        // known good recovery) — here it happens automatically on peer restart.
+        //
+        // Cache-bust the reload so a stale cached shell (still carrying the dead
+        // token) can't loop, and use location.replace (not assign) so we don't
+        // leave a dead history entry. Debounced: a misbehaving iframe can at
+        // worst reload-loop its OWN tab (which it can already do) — it can never
+        // reach another tab or origin, and the debounce blunts even that.
+        var reloadNow = Date.now();
+        if (reloadNow - lastReload >= 2000) {
+          lastReload = reloadNow;
+          try {
+            var reloadUrl = new URL(location.href);
+            reloadUrl.searchParams.set('_freload', String(reloadNow));
+            location.replace(reloadUrl.toString());
+          } catch (e) {
+            location.reload();
+          }
         }
       } else if (
         msg.type === 'download' &&
