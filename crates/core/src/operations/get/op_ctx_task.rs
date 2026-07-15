@@ -768,6 +768,24 @@ async fn drive_client_get_inner(
                 None,
             )
             .await;
+            // Dashboard op_stats GET counter (issue #4828). Exhaustion
+            // delivered no state to the client, so it is a FAILED GET —
+            // record it explicitly as such. Before #4828 this arm recorded
+            // nothing, so a GET dead-end (the dominant production
+            // `not_found` mode) incremented NEITHER `gets.0` nor `gets.1`
+            // and the ops card showed an idle-looking node while every GET
+            // failed.
+            //
+            // This must stay an explicit `false` rather than moving to a
+            // `deliver_outcome` funnel the way PUT/UPDATE do: the arm
+            // publishes `Ok(HostResponse::…NotFound)` so that clients can
+            // distinguish "contract genuinely absent" from "operation
+            // failed", which means a `matches!(Publish(Ok(_)))` classifier
+            // would score a dead-end as a SUCCESS.
+            crate::node::network_status::record_op_result(
+                crate::node::network_status::OpType::Get,
+                false,
+            );
             Ok(DriverOutcome::Publish(Ok(HostResponse::ContractResponse(
                 freenet_stdlib::client_api::ContractResponse::NotFound { instance_id },
             ))))
@@ -4963,6 +4981,65 @@ mod tests {
              `true`. The success flag must track `host_result.is_ok()` so \
              telemetry does not diverge from the client-visible outcome. \
              Call window: {call_window}"
+        );
+    }
+
+    /// Issue #4828: the `Exhausted` arm publishes `NotFound` to the
+    /// client — the contract was never delivered — but before #4828 it
+    /// called `record_op_result` nowhere at all, so a GET dead-end
+    /// incremented NEITHER `op_stats.gets.0` nor `.1`. GET dead-ends are
+    /// the dominant production `not_found` mode, so the ops card showed
+    /// an idle-looking node while every GET failed.
+    ///
+    /// Note GET cannot use PUT/UPDATE's `deliver_outcome` funnel shape:
+    /// exhaustion publishes `Ok(HostResponse::…NotFound)`, so a
+    /// `matches!(Publish(Ok(_)))` classifier would score a dead-end as a
+    /// SUCCESS. The arm must therefore record `false` explicitly, which
+    /// is what this pin enforces.
+    #[test]
+    fn exhausted_arm_records_get_failure() {
+        const SOURCE: &str = include_str!("op_ctx_task.rs");
+        let prod = production_source();
+        // Isolate the Exhausted arm: from its match pattern to the start
+        // of the following `Unexpected` arm.
+        let arm_start = prod
+            .find("RetryLoopOutcome::Exhausted(cause) => {")
+            .expect("Exhausted arm must exist");
+        let arm_end = prod[arm_start..]
+            .find("RetryLoopOutcome::Unexpected")
+            .expect("Unexpected arm must follow Exhausted");
+        let arm = &prod[arm_start..arm_start + arm_end];
+
+        assert!(
+            arm.contains("record_op_result"),
+            "the GET Exhausted arm must call record_op_result — it \
+             publishes NotFound to the client, so the op_stats.gets \
+             counter must see it. Without this a GET dead-end increments \
+             neither ok nor fail and the node looks idle. Issue #4828."
+        );
+        assert!(
+            arm.contains("OpType::Get"),
+            "record_op_result in the Exhausted arm must be passed OpType::Get."
+        );
+        // Exhaustion delivered no state, so it must be recorded as a
+        // FAILURE. `true` here would be the mirror-image of the #4828 PUT
+        // bug (successes counted, failures invisible).
+        let call_pos = arm
+            .find("record_op_result")
+            .expect("record_op_result must be called in the Exhausted arm");
+        let tail = &arm[call_pos..];
+        let call_window = &tail[..tail.len().min(200)];
+        assert!(
+            call_window.contains("false,"),
+            "the GET Exhausted arm must record a FAILURE (`false`) — it \
+             publishes NotFound, having delivered no state to the client. \
+             Issue #4828. Call window: {call_window}"
+        );
+        // Guard the pin itself: `production_source` must actually be
+        // trimming the test module, or this test could match its own text.
+        assert!(
+            prod.len() < SOURCE.len(),
+            "production_source must trim the test module"
         );
     }
 

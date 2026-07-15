@@ -1274,6 +1274,19 @@ async fn drive_relay_broadcast_to(
         return Ok(());
     }
 
+    // Dashboard `updates_received` counter (issue #4828). Mirrors the
+    // streaming twin `drive_relay_broadcast_to_streaming`, and must stay
+    // in both: `broadcast_queue.rs` only picks the streaming variant above
+    // `streaming_threshold` (default 64 KB), so this non-streaming path
+    // carries every ordinary small delta — the normal River case. Before
+    // #4828 only the streaming twin recorded, so an actively-receiving
+    // subscriber displayed 0 (`cards.rs` renders `updates_received` as the
+    // ONLY UPDATE number for subscriber nodes).
+    //
+    // Placed after the `!changed` guard, matching the streaming twin: a
+    // broadcast that mutated nothing is not a received update.
+    crate::node::network_status::record_update_received();
+
     tracing::debug!(
         "UPDATE relay: contract {} @ {:?} updated via BroadcastTo",
         key,
@@ -2985,6 +2998,53 @@ mod tests {
             i += 1;
         }
         panic!("unterminated fn body for {signature_prefix}");
+    }
+
+    /// Issue #4828: `record_update_received` must be called by BOTH
+    /// broadcast-apply drivers, not just the streaming one. Before #4828
+    /// the sole call site in the crate sat in
+    /// `drive_relay_broadcast_to_streaming`, but `broadcast_queue.rs`
+    /// only picks the streaming variant above `streaming_threshold`
+    /// (default 64 KB), so ordinary small deltas — the normal River case
+    /// — were invisible. `cards.rs` renders `updates_received` as the
+    /// ONLY UPDATE number for subscriber nodes, so an actively-receiving
+    /// subscriber displayed 0.
+    ///
+    /// Both drivers must record AFTER their `if !changed` early-return,
+    /// so the counter tracks updates that actually mutated local state
+    /// rather than no-op re-broadcasts.
+    #[test]
+    fn both_broadcast_drivers_record_update_received() {
+        let full = include_str!("op_ctx_task.rs");
+        let src = production_source(full);
+        for sig in [
+            "async fn drive_relay_broadcast_to(",
+            "async fn drive_relay_broadcast_to_streaming(",
+        ] {
+            let body = extract_fn_body(src, sig);
+            assert!(
+                body.contains("record_update_received()"),
+                "{sig} must call record_update_received() — `updates_received` \
+                 is the only UPDATE number the dashboard shows for subscriber \
+                 nodes, and broadcast_queue.rs picks the NON-streaming variant \
+                 for every payload under streaming_threshold (64 KB), i.e. the \
+                 normal small-delta case. Issue #4828."
+            );
+            // Must sit after the `!changed` guard: a no-op broadcast that
+            // mutated nothing is not a received update.
+            let changed_guard = body
+                .find("if !changed {")
+                .unwrap_or_else(|| panic!("{sig} must keep its `if !changed` early-return"));
+            let record_pos = body
+                .find("record_update_received()")
+                .expect("checked above");
+            assert!(
+                record_pos > changed_guard,
+                "{sig} must call record_update_received() AFTER the \
+                 `if !changed` early-return, so the counter reflects updates \
+                 that actually changed local state. Issue #4828."
+            );
+        }
     }
 
     /// Pin (telemetry accuracy / scope): `relayed_updates_total` counts
